@@ -151,3 +151,6 @@ describe('API Todo DevOps', () => {
     });
   });
 });
+test('Demonstration CI - echec volontaire', () => {
+  expect(1 + 1).toBe(3);
+});
