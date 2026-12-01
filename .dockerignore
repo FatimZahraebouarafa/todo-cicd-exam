@@ -1,0 +1,26 @@
+# Dépendances et artefacts locaux
+node_modules
+backend/node_modules
+frontend/node_modules
+frontend/dist
+backend/public
+coverage
+backend/coverage
+frontend/coverage
+
+# Fichiers Git et CI/CD inutiles dans le contexte de build Docker
+.git
+.gitignore
+.github
+scripts
+README.md
+
+# Journaux, environnement et éditeurs
+*.log
+npm-debug.log*
+.env
+.env.*
+.DS_Store
+Thumbs.db
+.vscode
+.idea

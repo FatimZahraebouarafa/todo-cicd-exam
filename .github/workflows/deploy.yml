@@ -1,0 +1,128 @@
+name: Déploiement Manuel EC2
+
+# Déclenchement STRICTEMENT manuel (indépendant de la CI, aucun workflow_run)
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag d'image Docker à déployer (ex: sha-a1b2c3d)"
+        required: true
+        type: string
+
+# Empêche deux déploiements simultanés sur EC2 tout en gardant la file d'attente
+concurrency:
+  group: deploy-ec2-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Déploiement & Vérification sur EC2
+    runs-on: ubuntu-latest
+    steps:
+      - name: Récupération du dépôt (docker-compose.yml et scripts/verify.sh)
+        uses: actions/checkout@v4
+
+      - name: Validation du format du tag et calcul des identifiants GHCR
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [[ ! "${INPUT_TAG}" =~ ^sha-[0-9a-f]{7}$ ]]; then
+            echo "::error::Format de tag invalide : '${INPUT_TAG}'. Format attendu : sha-a1b2c3d (7 caractères hexadécimaux)."
+            exit 1
+          fi
+
+          REPO_LOWER="$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          GHCR_OWNER="${REPO_LOWER%%/*}"
+          IMAGE_NAME="${REPO_LOWER#*/}"
+
+          echo "tag=${INPUT_TAG}" >> "$GITHUB_OUTPUT"
+          echo "ghcr_owner=${GHCR_OWNER}" >> "$GITHUB_OUTPUT"
+          echo "image_name=${IMAGE_NAME}" >> "$GITHUB_OUTPUT"
+          echo "full_image=ghcr.io/${GHCR_OWNER}/${IMAGE_NAME}:${INPUT_TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Configuration de l'accès SSH vers l'instance EC2
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+
+          # Écriture de la clé privée avec permissions strictes (jamais affichée)
+          printf '%s\n' "${EC2_SSH_KEY}" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+
+          # Enregistrement de l'empreinte hôte pour éviter la confirmation interactive
+          ssh-keyscan -H "${EC2_HOST}" >> ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+      - name: Déploiement du conteneur sur EC2 via Docker Compose
+        id: deploy_ec2
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+          GHCR_USER: ${{ secrets.GHCR_USER }}
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+          GHCR_OWNER: ${{ steps.meta.outputs.ghcr_owner }}
+          IMAGE_NAME: ${{ steps.meta.outputs.image_name }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          # Crée le dossier de déploiement sur la VM s'il n'existe pas encore
+          ssh -i ~/.ssh/id_rsa "${EC2_USER}@${EC2_HOST}" "mkdir -p ~/todo-app"
+
+          # Copie du fichier docker-compose.yml à jour
+          scp -i ~/.ssh/id_rsa docker-compose.yml "${EC2_USER}@${EC2_HOST}:~/todo-app/docker-compose.yml"
+
+          # Authentification GHCR via stdin (le PAT ne passe jamais en argument de commande)
+          printf '%s' "${GHCR_TOKEN}" | ssh -i ~/.ssh/id_rsa "${EC2_USER}@${EC2_HOST}" \
+            "docker login ghcr.io -u '${GHCR_USER}' --password-stdin"
+
+          # Pull de l'image ciblée puis redémarrage du conteneur
+          ssh -i ~/.ssh/id_rsa "${EC2_USER}@${EC2_HOST}" \
+            "cd ~/todo-app && GHCR_OWNER='${GHCR_OWNER}' IMAGE_NAME='${IMAGE_NAME}' TAG='${TAG}' docker compose pull && GHCR_OWNER='${GHCR_OWNER}' IMAGE_NAME='${IMAGE_NAME}' TAG='${TAG}' docker compose up -d --remove-orphans"
+
+          # Récupération propre du nom complet de l'image réellement en service
+          RUNNING_IMAGE=$(ssh -i ~/.ssh/id_rsa "${EC2_USER}@${EC2_HOST}" \
+            "docker inspect --format '{{.Config.Image}}' todo-devops-app")
+
+          echo "running_image=${RUNNING_IMAGE}" >> "$GITHUB_OUTPUT"
+
+      - name: Vérification post-déploiement (/api/health et /api/version)
+        id: verify
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          chmod +x scripts/verify.sh
+          ./scripts/verify.sh "http://${EC2_HOST}" "${TAG}"
+
+      - name: Résumé du déploiement (GITHUB_STEP_SUMMARY)
+        if: always()
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          HEALTH_STATUS: ${{ steps.verify.outputs.health_status }}
+          VERSION_JSON: ${{ steps.verify.outputs.version_json }}
+          RUNNING_IMAGE: ${{ steps.deploy_ec2.outputs.running_image }}
+        run: |
+          {
+            echo "## Rapport de déploiement EC2"
+            echo ""
+            echo "| Vérification | Résultat |"
+            echo "| --- | --- |"
+            echo "| **Tag demandé** | \`${TAG}\` |"
+            echo "| **Statut HTTP /api/health** | \`${HEALTH_STATUS:-N/A}\` |"
+            echo "| **Image en service sur EC2** | \`${RUNNING_IMAGE:-N/A}\` |"
+            echo ""
+            echo "### Réponse JSON de \`/api/version\`"
+            echo '```json'
+            echo "${VERSION_JSON:-{}}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Nettoyage de la clé SSH temporaire
+        if: always()
+        run: rm -f ~/.ssh/id_rsa

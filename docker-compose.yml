@@ -1,0 +1,24 @@
+services:
+  app:
+    # Image versionnée publiée sur GitHub Container Registry (sans tag "latest")
+    # Variables attendues : GHCR_OWNER (en minuscules), IMAGE_NAME (en minuscules), TAG (ex: sha-a1b2c3d)
+    image: ghcr.io/${GHCR_OWNER:?GHCR_OWNER doit être défini}/${IMAGE_NAME:?IMAGE_NAME doit être défini}:${TAG:?TAG doit être défini}
+    container_name: todo-devops-app
+    ports:
+      - "80:3000"
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+    restart: unless-stopped
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s

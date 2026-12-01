@@ -1,0 +1,22 @@
+# Dépendances
+node_modules/
+backend/node_modules/
+frontend/node_modules/
+
+# Builds et rapports de couverture
+frontend/dist/
+backend/public/
+coverage/
+backend/coverage/
+frontend/coverage/
+
+# Environnement et journaux
+.env
+.env.*
+*.log
+
+# Système et IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
