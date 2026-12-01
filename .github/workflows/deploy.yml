@@ -2,6 +2,8 @@ name: Déploiement Manuel EC2
 
 # Déclenchement STRICTEMENT manuel (indépendant de la CI, aucun workflow_run)
 on:
+
+  
   workflow_dispatch:
     inputs:
       tag:
