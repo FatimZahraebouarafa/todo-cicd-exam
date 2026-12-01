@@ -38,6 +38,7 @@ En production, **un seul conteneur Docker** embarque le backend Express (port `3
 │   ├── ci.yml                   # Lint, tests, build-check, puis publication GHCR (main)
 │   └── deploy.yml               # Déploiement manuel (workflow_dispatch) sur EC2
 ├── scripts/
+│   ├── deploy.sh                # Script exécuté sur EC2 (pull, .env, .previous_tag, up -d)
 │   └── verify.sh                # Vérifie /api/health (10×5s) puis /api/version == tag
 ├── Dockerfile                   # Multi-stage node:20-alpine, non-root, HEALTHCHECK
 ├── .dockerignore
@@ -87,8 +88,8 @@ En production, **un seul conteneur Docker** embarque le backend Express (port `3
    │                                                          │
    │  1. Validation regex du tag (^sha-[0-9a-f]{7}$)          │
    │  2. SSH sécurisé (clé chmod 600 + ssh-keyscan)           │
-   │  3. docker login GHCR + scp docker-compose.yml           │
-   │  4. docker compose pull && docker compose up -d          │
+   │  3. docker login GHCR + scp docker-compose.yml & deploy.sh│
+   │  4. ~/todo-app/deploy.sh <tag> (.env, .previous_tag, up) │
    │  5. scripts/verify.sh -> /api/health + /api/version      │
    │  6. Rapport dans GITHUB_STEP_SUMMARY                     │
    └──────────────────────────────────┬───────────────────────┘
@@ -226,11 +227,34 @@ docker --version
 docker compose version
 ```
 
-3. **Créer le PAT GHCR et vérifier l'accès au package** :
-   - Sur GitHub : **Settings → Developer settings → Personal access tokens → Tokens (classic) → Generate new token**.
-   - Cocher uniquement **`read:packages`**.
-   - Ajouter les 5 secrets (`EC2_HOST`, `EC2_USER`, `EC2_SSH_KEY`, `GHCR_USER`, `GHCR_TOKEN`) dans **Settings → Secrets and variables → Actions** du dépôt.
-   - Après la première exécution réussie de `ci.yml` sur `main`, vérifier dans l'onglet **Packages** du dépôt que le package est bien lié au repository (accès en lecture autorisé pour le compte `GHCR_USER`).
+3. **Récupérer et configurer les 5 secrets GitHub** :
+
+   - **`EC2_HOST`** :
+     - Console AWS → **EC2 → Instances** → sélectionner l'instance Ubuntu (*Running*) → onglet **Details** → copier **Public IPv4 address** (ex. `13.38.45.67`, sans `http://`).
+     - *Note* : sans Elastic IP, l'IP publique change si l'instance est arrêtée puis redémarrée ; penser à mettre le secret à jour le cas échéant.
+
+   - **`EC2_USER`** :
+     - Pour Ubuntu 22.04 sur AWS, la valeur est toujours : `ubuntu`.
+
+   - **`EC2_SSH_KEY`** :
+     - Contenu complet du fichier `.pem` téléchargé lors de la création de la paire de clés, **y compris** les lignes `-----BEGIN ... PRIVATE KEY-----` et `-----END ... PRIVATE KEY-----`.
+     - Sur Windows (PowerShell), pour copier la clé proprement dans le presse-papiers :
+       ```powershell
+       Get-Content -Raw .\<REMPLACER_PAR_NOM_CLE>.pem | Set-Clipboard
+       ```
+
+   - **`GHCR_USER`** :
+     - Votre nom d'utilisateur GitHub (en minuscules), celui visible dans `https://github.com/<VOTRE_USERNAME>`.
+
+   - **`GHCR_TOKEN`** :
+     - Sur GitHub : photo de profil (en haut à droite) → **Settings → Developer settings → Personal access tokens → Tokens (classic) → Generate new token (classic)**.
+     - Nom (Note) : `ec2-ghcr-read`, expiration : `30 days`, cocher **uniquement le scope `read:packages`**.
+     - Cliquer sur **Generate token** et copier immédiatement le token (`ghp_...`).
+
+   - **Ajouter les secrets sur le dépôt** :
+     - Ouvrir le dépôt GitHub → **Settings → Secrets and variables → Actions → New repository secret**.
+     - Créer les 5 secrets avec les noms exacts : `EC2_HOST`, `EC2_USER`, `EC2_SSH_KEY`, `GHCR_USER`, `GHCR_TOKEN`.
+     - Après la première exécution réussie de `ci.yml` sur `main`, vérifier dans l'onglet **Packages** du dépôt que le package est bien lié au repository (accès en lecture autorisé pour `GHCR_USER`).
 
 ---
 
@@ -245,6 +269,14 @@ docker compose version
    - Vérifier directement les endpoints JSON :
      - `http://<REMPLACER_PAR_IP_PUBLIQUE_EC2>/api/health`
      - `http://<REMPLACER_PAR_IP_PUBLIQUE_EC2>/api/version`
+
+### Rollback rapide sur EC2
+`scripts/deploy.sh` sauvegarde automatiquement le tag précédemment en service dans `~/todo-app/.previous_tag`. En cas de besoin, deux options :
+- **Via GitHub Actions** (recommandé) : relancer **Déploiement Manuel EC2** avec l'ancien tag `sha-...`.
+- **Directement en SSH sur EC2** :
+  ```bash
+  ~/todo-app/deploy.sh --rollback
+  ```
 
 ---
 
